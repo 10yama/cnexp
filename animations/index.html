@@ -28,7 +28,7 @@
 <body>
 <main>
   <h1>説明アニメーション</h1>
-  <p class="lead">授業で使う「動く図」です。ブラウザで開くと自動で再生されます。</p>
+  <p class="lead">授業で使う「動く図」です。ブラウザで開くと再生されます（第9回のものは1ステップごとに止まります）。</p>
 
   <h2>第6回</h2>
   <div class="cards">
@@ -59,6 +59,31 @@
     <a class="card" href="2026-08-DNS-Resolve-Anime.html">
       <h3>DNSの再帰的名前解決</h3>
       <p>DNSキャッシュサーバがルート→jp→kaetsu.ac.jp の権威DNSサーバを順にたどってIPアドレスを調べる流れと、2回目にキャッシュから即答するようす</p>
+    </a>
+  </div>
+
+  <h2>第9回</h2>
+  <p class="lead">1ステップごとに止まります。スペース・クリック・→ で次へ、← で戻る、最後は「最初に戻る」ボタンで最初から。</p>
+  <div class="cards">
+    <a class="card" href="2026-09-TCP-Process-Anime.html">
+      <h3>TCPの動作プロセス</h3>
+      <p>3ウェイハンドシェイクで接続 → SEQとACKでデータを確認しながら送受信 → FINで切断。CとSの状態（Listen・Established・TimeWait など）の変化つき</p>
+    </a>
+    <a class="card" href="2026-09-TCP-Retransmit-Anime.html">
+      <h3>再送制御</h3>
+      <p>データが届かないとき／ACKが届かないとき、ACK待ちのタイマーが切れたら同じセグメントを送り直す流れ</p>
+    </a>
+    <a class="card" href="2026-09-TCP-Order-Anime.html">
+      <h3>順序制御</h3>
+      <p>ネットワークの中で追い越しが起きて順番が入れ替わっても、受信バッファでシーケンス番号順に並べ直してから渡すようす</p>
+    </a>
+    <a class="card" href="2026-09-TCP-SlidingWindow-Anime.html">
+      <h3>フロー制御（スライディングウィンドウ）</h3>
+      <p>1個ずつACKを待つ場合と比べて、ウィンドウの分だけ続けて送り、ACKが届くたびに窓をずらしていくようす</p>
+    </a>
+    <a class="card" href="2026-09-TCP-Congestion-Anime.html">
+      <h3>輻輳制御</h3>
+      <p>スロースタートで送る量を増やし、渋滞を検知したら減らして、またゆっくり増やす（輻輳回避）までをグラフで</p>
     </a>
   </div>
 

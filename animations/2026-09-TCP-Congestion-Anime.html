@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>輻輳制御 ― 送る量の調整</title>
+<style>
+  html, body { margin: 0; background: #ffffff; }
+  body { display: flex; flex-direction: column; justify-content: center; align-items: center; min-height: 100vh; cursor: pointer; }
+  svg { width: 100vw; max-width: 1440px; max-height: calc(100vh - 44px); height: auto; display: block;
+        font-family: "Noto Sans CJK JP", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif; }
+  #ctrl { display: flex; gap: 8px; align-items: center; margin: 4px 0 8px; cursor: default;
+          font-family: "Hiragino Sans", "Meiryo", sans-serif; font-size: 14px; color: #6b6560; }
+  #ctrl button { font-size: 14px; padding: 4px 12px; border: 1px solid #c9c2b8; background: #f7f5f2;
+                 border-radius: 6px; cursor: pointer; color: #3a3a3a; }
+  #ctrl button:hover { background: #efe9e2; }
+  .hide { display: none !important; }
+</style>
+</head>
+<body>
+<svg id="stage" viewBox="0 0 1440 900" xmlns="http://www.w3.org/2000/svg">
+  <text x="40" y="66" font-size="42" font-weight="700" fill="#3a3a3a">輻輳制御 ― 送る量の調整</text>
+  <text x="40" y="110" font-size="25" fill="#6b6560">ネットワークが渋滞しないよう、送る量を増やしたり減らしたりする</text>
+  <g id="scene-chip" transform="translate(1120,62)">
+    <rect id="scene-chip-bg" x="0" y="-34" width="300" height="50" rx="25" fill="#D34817"/>
+    <text id="scene-chip-t" x="150" y="0" text-anchor="middle" font-size="26" font-weight="700" fill="#fff"></text>
+  </g>
+  <g id="bg"></g>
+  <g id="dyn"></g>
+  <g id="caption"></g>
+  <g id="hint"></g>
+</svg>
+<div id="ctrl">
+  <button id="b-prev">◀ 前へ</button>
+  <button id="b-next">次へ ▶</button>
+  <button id="b-home">最初から</button>
+  <span id="b-info"></span>
+</div>
+<script>
+const NS = 'http://www.w3.org/2000/svg';
+const RED = '#D34817', BLUE = '#1f6fb2', GREEN = '#2e9d4a', GRAY = '#6b6560', DARK = '#3a3a3a', PURPLE = '#6b4fa0', ORANGE = '#e08a1e';
+const MONO = 'Menlo, Consolas, "Courier New", monospace';
+function mk(tag, attrs, parent, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  parent.appendChild(e); return e;
+}
+const $ = id => document.getElementById(id);
+const clamp01 = x => Math.max(0, Math.min(1, x));
+const ease = x => { x = clamp01(x); return x * x * (3 - 2 * x); };
+const lerp = (a, b, r) => a + (b - a) * r;
+const lin = (t, a, b) => clamp01((t - a) / (b - a));
+const fade = (t, a, d = 0.3) => clamp01((t - a) / d);
+function clear(g) { while (g.firstChild) g.removeChild(g.firstChild); }
+
+// pill label with auto width
+function pill(g, x, y, text, fill, size = 24, color = '#fff', op = 1) {
+  const gg = mk('g', { opacity: op }, g);
+  const r = mk('rect', { fill, rx: size * 0.8 }, gg);
+  const tx = mk('text', { x, y: y + size * 0.36, 'text-anchor': 'middle', 'font-size': size, 'font-weight': 700, fill: color }, gg, text);
+  const w = tx.getComputedTextLength() + size * 1.1, h = size * 1.6;
+  r.setAttribute('x', x - w / 2); r.setAttribute('y', y - h / 2); r.setAttribute('width', w); r.setAttribute('height', h);
+  return gg;
+}
+function arrowHead(g, p0, p1, color, op = 1, size = 22) {
+  const a = Math.atan2(p1[1] - p0[1], p1[0] - p0[0]);
+  const pts = [[0, 0], [-size, -size * 0.55], [-size, size * 0.55]].map(([x, y]) =>
+    [p1[0] + x * Math.cos(a) - y * Math.sin(a), p1[1] + x * Math.sin(a) + y * Math.cos(a)].join(','));
+  mk('polygon', { points: pts.join(' '), fill: color, opacity: op }, g);
+}
+function cross(g, x, y, op = 1, s = 26) {
+  mk('path', { d: `M${x - s},${y - s}L${x + s},${y + s}M${x + s},${y - s}L${x - s},${y + s}`, stroke: RED, 'stroke-width': 10, 'stroke-linecap': 'round', opacity: op }, g);
+}
+// message arrow between two points. opt: lost (0..1), sub, op, labelDy
+function msg(g, t, t0, t1, p0, p1, label, color, opt = {}) {
+  if (t < t0) return;
+  const op = opt.op === undefined ? 1 : opt.op;
+  const r = lin(t, t0, t1);
+  const lost = opt.lost;
+  const rr = lost === undefined ? r : Math.min(r, lost);
+  const x = lerp(p0[0], p1[0], rr), y = lerp(p0[1], p1[1], rr);
+  mk('line', { x1: p0[0], y1: p0[1], x2: x, y2: y, stroke: color, 'stroke-width': 5, opacity: op,
+               'stroke-dasharray': lost === undefined ? 'none' : '12 9' }, g);
+  const done = lost === undefined ? r >= 1 : r >= lost;
+  if (lost === undefined && r >= 1) arrowHead(g, p0, p1, color, op);
+  if (lost !== undefined && r >= lost) {
+    cross(g, x, y, op);
+    mk('text', { x: x, y: y + 64, 'text-anchor': 'middle', 'font-size': 26, 'font-weight': 700, fill: RED, opacity: op }, g, '消失！');
+  }
+  if (!done) pill(g, x, y, label, color, 24, '#fff', op);
+  else {
+    const lr = lost === undefined ? 0.5 : lost * 0.45;
+    const mx = lerp(p0[0], p1[0], lr), my = lerp(p0[1], p1[1], lr);
+    const ly = my - 18 + (opt.labelDy || 0);
+    const lbl = mk('text', { x: mx, y: ly, 'text-anchor': 'middle', 'font-size': 30, 'font-weight': 700, fill: color, opacity: op,
+                             stroke: '#fff', 'stroke-width': 8, 'paint-order': 'stroke' }, g, label);
+    if (opt.sub) mk('text', { x: mx, y: my + 44 + (opt.labelDy || 0), 'text-anchor': 'middle', 'font-size': 24, fill: GRAY, opacity: op,
+                              stroke: '#fff', 'stroke-width': 8, 'paint-order': 'stroke' }, g, opt.sub);
+  }
+}
+function chip(text, color) { $('scene-chip-t').textContent = text; $('scene-chip-bg').setAttribute('fill', color || RED); }
+
+function startEngine(STEPS, DUR, render) {
+  const params = new URLSearchParams(location.search);
+  const ends = STEPS.map((s, i) => i + 1 < STEPS.length ? STEPS[i + 1][0] : DUR);
+  const cap = $('caption');
+  mk('rect', { x: 20, y: 790, width: 1400, height: 84, rx: 42, fill: '#f1eee9' }, cap);
+  const capT = mk('text', { x: 720, y: 844, 'text-anchor': 'middle', 'font-size': 34, 'font-weight': 700, fill: DARK }, cap, '');
+  const hint = $('hint');
+  const rb = mk('g', { id: 'restart', style: 'cursor:pointer', visibility: 'hidden' }, $('stage'));
+  mk('rect', { x: 1130, y: 712, width: 290, height: 64, rx: 32, fill: RED }, rb);
+  mk('text', { x: 1275, y: 755, 'text-anchor': 'middle', 'font-size': 30, 'font-weight': 700, fill: '#fff' }, rb, '↺ 最初に戻る');
+  const stepOf = t => { let s = 0; STEPS.forEach((x, i) => { if (t >= x[0]) s = i; }); return s; };
+  function draw(t, i, paused) {
+    render(t);
+    const c = STEPS[i][1];
+    capT.textContent = c; capT.setAttribute('font-size', 34);
+    const w = capT.getComputedTextLength();
+    if (w > 1340) capT.setAttribute('font-size', Math.floor(34 * 1340 / w));
+    capT.setAttribute('fill', STEPS[i][2] ? RED : DARK);
+    capT.setAttribute('opacity', clamp01((t - STEPS[i][0]) / 0.3) + (paused ? 1 : 0));
+    clear(hint);
+    const last = i === STEPS.length - 1;
+    rb.setAttribute('visibility', paused && last ? 'visible' : 'hidden');
+    if (paused && !last) {
+      const op = 0.55 + 0.45 * Math.sin(performance.now() / 300);
+      mk('text', { x: 1420, y: 772, 'text-anchor': 'end', 'font-size': 22, fill: GRAY, opacity: op }, hint, '▶ スペース / クリックで次へ');
+    }
+  }
+  if (params.has('static')) {
+    $('ctrl').classList.add('hide');
+    const t = parseFloat(params.get('t') || '0');
+    draw(t, stepOf(t), false);
+    return;
+  }
+  if (params.has('clean')) $('ctrl').classList.add('hide');
+  let cur = 0, tNow = 0, playing = true, last = performance.now();
+  if (params.has('step')) { cur = Math.min(STEPS.length - 1, +params.get('step')); tNow = STEPS[cur][0]; }
+  function next() {
+    if (playing) { tNow = ends[cur]; playing = false; }
+    else if (cur < STEPS.length - 1) { cur++; tNow = STEPS[cur][0]; playing = true; }
+  }
+  function prev() { cur = Math.max(0, cur - 1); tNow = STEPS[cur][0]; playing = true; }
+  function home() { cur = 0; tNow = 0; playing = true; }
+  $('b-next').onclick = e => { e.stopPropagation(); next(); };
+  $('b-prev').onclick = e => { e.stopPropagation(); prev(); };
+  $('b-home').onclick = e => { e.stopPropagation(); home(); };
+  $('ctrl').addEventListener('click', e => e.stopPropagation());
+  rb.addEventListener('click', e => { e.stopPropagation(); home(); });
+  document.addEventListener('click', next);
+  document.addEventListener('keydown', e => {
+    if ([' ', 'Enter', 'ArrowRight', 'PageDown', 'ArrowDown'].includes(e.key)) { next(); e.preventDefault(); }
+    else if (['ArrowLeft', 'PageUp', 'ArrowUp', 'Backspace'].includes(e.key)) { prev(); e.preventDefault(); }
+    else if (e.key === 'Home') { home(); e.preventDefault(); }
+  });
+  (function loop(now) {
+    if (playing) { tNow += (now - last) / 1000; if (tNow >= ends[cur]) { tNow = ends[cur]; playing = false; } }
+    last = now;
+    draw(tNow, cur, !playing);
+    $('b-info').textContent = `ステップ ${cur + 1} / ${STEPS.length}　（スペース・クリック・→：次へ　←：戻る　Home：最初から）`;
+    requestAnimationFrame(loop);
+  })(last);
+}
+</script>
+<script>
+(function () {
+  const X0 = 190, X1 = 1330, YB = 720, YT = 210, RMAX = 21, VMAX = 28, CAP = 22;
+  const px = r => X0 + r * (X1 - X0) / RMAX, py = v => YB - v * (YB - YT) / VMAX;
+  const bg = $('bg'), dyn = $('dyn');
+  // axes
+  for (let v = 0; v <= VMAX; v += 4) {
+    mk('line', { x1: X0, y1: py(v), x2: X1, y2: py(v), stroke: '#efebe5', 'stroke-width': 2 }, bg);
+    mk('text', { x: X0 - 14, y: py(v) + 8, 'text-anchor': 'end', 'font-size': 22, fill: '#9a938b' }, bg, v);
+  }
+  for (let r = 0; r <= RMAX; r += 3) mk('text', { x: px(r), y: YB + 32, 'text-anchor': 'middle', 'font-size': 22, fill: '#9a938b' }, bg, r);
+  mk('line', { x1: X0, y1: YB, x2: X1 + 20, y2: YB, stroke: '#6b6560', 'stroke-width': 3 }, bg);
+  mk('line', { x1: X0, y1: YB, x2: X0, y2: YT - 20, stroke: '#6b6560', 'stroke-width': 3 }, bg);
+  mk('text', { x: X0 - 10, y: YT - 34, 'font-size': 24, 'font-weight': 700, fill: GRAY }, bg, '1回に送るセグメント数');
+  mk('text', { x: X1 + 20, y: YB + 62, 'text-anchor': 'end', 'font-size': 24, 'font-weight': 700, fill: GRAY }, bg, '往復（RTT）の回数 →');
+  // network capacity
+  mk('line', { x1: X0, y1: py(CAP), x2: X1, y2: py(CAP), stroke: RED, 'stroke-width': 3, 'stroke-dasharray': '14 10', opacity: 0.7 }, bg);
+  mk('text', { x: X1, y: py(CAP) - 12, 'text-anchor': 'end', 'font-size': 24, 'font-weight': 700, fill: RED, opacity: 0.85 }, bg, 'ネットワークの限界（超えると渋滞）');
+
+  const V = [1, 2, 4, 8, 16, 17, 18, 19, 20, 21, 22, 23, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21];
+  const T = [1.2, 1.8, 2.4, 3.0, 3.8, 4.8, 5.4, 6.0, 6.6, 7.2, 7.8, 8.4, 10.8];
+  for (let r = 13; r <= RMAX; r++) T[r] = 12.0 + (r - 13) * 0.6;
+  const STEPS = [
+    [0.0, 'グラフの高さ＝1回の往復で、まとめて送るセグメントの数'],
+    [1.0, '① スロースタート：ACKが返るたびに、送る量を2倍に増やす'],
+    [3.4, '「決められた限界」（ここでは16）に達したら…'],
+    [4.4, 'ここからは1つずつ、ゆっくり増やす（輻輳回避）'],
+    [8.9, '② 輻輳検知：ACKが順調に返ってこない＝途中で渋滞している！', 1],
+    [10.4, '③ 送る量を半分に減らす（限界の目安も12に下げる）'],
+    [11.6, '前回渋滞した値にすぐ届かないよう、ゆっくり増やす（輻輳回避）'],
+    [17.4, '「増やす → 渋滞 → 減らす」をくり返して、ちょうどよいペースを探る', 1],
+  ];
+  const DUR = 18.2;
+  const colOf = r => r <= 4 ? ORANGE : r === 12 ? RED : BLUE;
+
+  function render(t) {
+    clear(dyn);
+    const s = STEPS.filter(x => t >= x[0]).length - 1;
+    chip(['グラフの見方', 'スロースタート', 'スロースタート', '輻輳回避', '輻輳検知', '送る量を減らす', '輻輳回避', 'まとめ'][s],
+         [GRAY, ORANGE, ORANGE, BLUE, RED, RED, BLUE, PURPLE][s]);
+    // threshold line
+    const th = t < 10.8 ? 16 : lerp(16, 12, ease(lin(t, 10.8, 11.3)));
+    mk('line', { x1: X0, y1: py(th), x2: X1, y2: py(th), stroke: '#8a8580', 'stroke-width': 3, 'stroke-dasharray': '4 8' }, dyn);
+    mk('text', { x: X0 + 12, y: py(th) - 12, 'font-size': 22, fill: '#6b6560' }, dyn, t < 10.8 ? '決められた限界（16）' : '新しい限界（12）');
+    // curve
+    let lastR = -1;
+    for (let r = 0; r <= RMAX; r++) {
+      if (r > 0 && t >= T[r] - 0.5) {
+        const p = lin(t, T[r] - 0.5, T[r]);
+        const x = lerp(px(r - 1), px(r), p), y = lerp(py(V[r - 1]), py(V[r]), p);
+        mk('line', { x1: px(r - 1), y1: py(V[r - 1]), x2: x, y2: y, stroke: colOf(r), 'stroke-width': 6, 'stroke-linecap': 'round',
+                     'stroke-dasharray': r === 12 ? '12 8' : 'none' }, dyn);
+      }
+      if (t >= T[r]) { lastR = r; }
+    }
+    for (let r = 0; r <= lastR; r++)
+      mk('circle', { cx: px(r), cy: py(V[r]), r: r === lastR ? 11 : 8, fill: r === 11 && t >= 8.9 ? RED : colOf(r), stroke: '#fff', 'stroke-width': 3 }, dyn);
+    if (lastR >= 0 && !(t >= 8.9 && t < 10.8)) {
+      const r = lastR;
+      pill(dyn, px(r) + (r > 16 ? -10 : 70), py(V[r]) + (r > 16 ? 50 : -34), V[r] + '個', colOf(r), 24);
+    }
+    // region labels
+    if (t >= 3.0) mk('text', { x: px(0.4), y: py(19), 'text-anchor': 'start', 'font-size': 26, 'font-weight': 700, fill: ORANGE, opacity: fade(t, 3.0, 0.5) }, dyn, 'スロースタート');
+    if (t >= 7.2) mk('text', { x: px(8), y: py(14), 'text-anchor': 'middle', 'font-size': 26, 'font-weight': 700, fill: BLUE, opacity: fade(t, 7.2, 0.5) }, dyn, '輻輳回避');
+    if (t >= 15.0) mk('text', { x: px(17), y: py(9), 'text-anchor': 'middle', 'font-size': 26, 'font-weight': 700, fill: BLUE, opacity: fade(t, 15.0, 0.5) }, dyn, '輻輳回避');
+    // congestion
+    if (t >= 8.9) {
+      const x = px(11), y = py(23);
+      const op = t < 10.4 ? 0.6 + 0.4 * Math.sin((t - 8.9) * 10) : 1;
+      cross(dyn, x, y - 58, op, 22);
+      if (t < 12.0) pill(dyn, x, y - 112, 'ACKが返ってこない！', RED, 26, '#fff', t < 11.4 ? 1 : 1 - lin(t, 11.4, 12.0));
+    }
+    if (t >= 10.8) {
+      mk('text', { x: px(12) + 22, y: py(12) + 44, 'font-size': 26, 'font-weight': 700, fill: RED, opacity: fade(t, 10.8, 0.4) }, dyn, '半分に減らす');
+    }
+  }
+  startEngine(STEPS, DUR, render);
+})();
+
+</script>
+</body>
+</html>
