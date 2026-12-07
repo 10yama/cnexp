@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>NAPT</title>
+<style>
+  html, body { margin: 0; background: #ffffff; }
+  body { display: flex; flex-direction: column; justify-content: center; align-items: center; min-height: 100vh; cursor: pointer; }
+  svg { width: 100vw; max-width: 1440px; max-height: calc(100vh - 44px); height: auto; display: block;
+        font-family: "Noto Sans CJK JP", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Meiryo", sans-serif; }
+  #ctrl { display: flex; gap: 8px; align-items: center; margin: 4px 0 8px; cursor: default;
+          font-family: "Hiragino Sans", "Meiryo", sans-serif; font-size: 14px; color: #6b6560; }
+  #ctrl button { font-size: 14px; padding: 4px 12px; border: 1px solid #c9c2b8; background: #f7f5f2;
+                 border-radius: 6px; cursor: pointer; color: #3a3a3a; }
+  #ctrl button:hover { background: #efe9e2; }
+  .hide { display: none !important; }
+</style>
+</head>
+<body>
+<svg id="stage" viewBox="0 0 1440 900" xmlns="http://www.w3.org/2000/svg">
+  <text x="40" y="66" font-size="42" font-weight="700" fill="#3a3a3a">NAPT（IPマスカレード）のしくみ</text>
+  <text x="40" y="110" font-size="25" fill="#6b6560">IPアドレスに加えて「ポート番号」も書き換えて、グローバルIP 1つを共有する</text>
+  <g id="scene-chip" transform="translate(1120,62)">
+    <rect id="scene-chip-bg" x="0" y="-34" width="300" height="50" rx="25" fill="#D34817"/>
+    <text id="scene-chip-t" x="150" y="0" text-anchor="middle" font-size="26" font-weight="700" fill="#fff"></text>
+  </g>
+  <g id="bg"></g>
+  <g id="dyn"></g>
+  <g id="caption"></g>
+  <g id="hint"></g>
+</svg>
+<div id="ctrl">
+  <button id="b-prev">◀ 前へ</button>
+  <button id="b-next">次へ ▶</button>
+  <button id="b-home">最初から</button>
+  <span id="b-info"></span>
+</div>
+<script>
+const NS = 'http://www.w3.org/2000/svg';
+const RED = '#D34817', BLUE = '#1f6fb2', GREEN = '#2e9d4a', GRAY = '#6b6560', DARK = '#3a3a3a', PURPLE = '#6b4fa0', ORANGE = '#e08a1e';
+const MONO = 'Menlo, Consolas, "Courier New", monospace';
+function mk(tag, attrs, parent, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  parent.appendChild(e); return e;
+}
+const $ = id => document.getElementById(id);
+const clamp01 = x => Math.max(0, Math.min(1, x));
+const ease = x => { x = clamp01(x); return x * x * (3 - 2 * x); };
+const lerp = (a, b, r) => a + (b - a) * r;
+const lin = (t, a, b) => clamp01((t - a) / (b - a));
+const fade = (t, a, d = 0.3) => clamp01((t - a) / d);
+function clear(g) { while (g.firstChild) g.removeChild(g.firstChild); }
+
+// pill label with auto width
+function pill(g, x, y, text, fill, size = 24, color = '#fff', op = 1) {
+  const gg = mk('g', { opacity: op }, g);
+  const r = mk('rect', { fill, rx: size * 0.8 }, gg);
+  const tx = mk('text', { x, y: y + size * 0.36, 'text-anchor': 'middle', 'font-size': size, 'font-weight': 700, fill: color }, gg, text);
+  const w = tx.getComputedTextLength() + size * 1.1, h = size * 1.6;
+  r.setAttribute('x', x - w / 2); r.setAttribute('y', y - h / 2); r.setAttribute('width', w); r.setAttribute('height', h);
+  return gg;
+}
+function arrowHead(g, p0, p1, color, op = 1, size = 22) {
+  const a = Math.atan2(p1[1] - p0[1], p1[0] - p0[0]);
+  const pts = [[0, 0], [-size, -size * 0.55], [-size, size * 0.55]].map(([x, y]) =>
+    [p1[0] + x * Math.cos(a) - y * Math.sin(a), p1[1] + x * Math.sin(a) + y * Math.cos(a)].join(','));
+  mk('polygon', { points: pts.join(' '), fill: color, opacity: op }, g);
+}
+function cross(g, x, y, op = 1, s = 26) {
+  mk('path', { d: `M${x - s},${y - s}L${x + s},${y + s}M${x + s},${y - s}L${x - s},${y + s}`, stroke: RED, 'stroke-width': 10, 'stroke-linecap': 'round', opacity: op }, g);
+}
+// message arrow between two points. opt: lost (0..1), sub, op, labelDy
+function msg(g, t, t0, t1, p0, p1, label, color, opt = {}) {
+  if (t < t0) return;
+  const op = opt.op === undefined ? 1 : opt.op;
+  const r = lin(t, t0, t1);
+  const lost = opt.lost;
+  const rr = lost === undefined ? r : Math.min(r, lost);
+  const x = lerp(p0[0], p1[0], rr), y = lerp(p0[1], p1[1], rr);
+  mk('line', { x1: p0[0], y1: p0[1], x2: x, y2: y, stroke: color, 'stroke-width': 5, opacity: op,
+               'stroke-dasharray': lost === undefined ? 'none' : '12 9' }, g);
+  const done = lost === undefined ? r >= 1 : r >= lost;
+  if (lost === undefined && r >= 1) arrowHead(g, p0, p1, color, op);
+  if (lost !== undefined && r >= lost) {
+    cross(g, x, y, op);
+    mk('text', { x: x, y: y + 64, 'text-anchor': 'middle', 'font-size': 26, 'font-weight': 700, fill: RED, opacity: op }, g, '消失！');
+  }
+  if (!done) pill(g, x, y, label, color, 24, '#fff', op);
+  else {
+    const lr = lost === undefined ? 0.5 : lost * 0.45;
+    const mx = lerp(p0[0], p1[0], lr), my = lerp(p0[1], p1[1], lr);
+    const ly = my - 18 + (opt.labelDy || 0);
+    const lbl = mk('text', { x: mx, y: ly, 'text-anchor': 'middle', 'font-size': 30, 'font-weight': 700, fill: color, opacity: op,
+                             stroke: '#fff', 'stroke-width': 8, 'paint-order': 'stroke' }, g, label);
+    if (opt.sub) mk('text', { x: mx, y: my + 44 + (opt.labelDy || 0), 'text-anchor': 'middle', 'font-size': 24, fill: GRAY, opacity: op,
+                              stroke: '#fff', 'stroke-width': 8, 'paint-order': 'stroke' }, g, opt.sub);
+  }
+}
+function chip(text, color) { $('scene-chip-t').textContent = text; $('scene-chip-bg').setAttribute('fill', color || RED); }
+
+function startEngine(STEPS, DUR, render) {
+  const params = new URLSearchParams(location.search);
+  const ends = STEPS.map((s, i) => i + 1 < STEPS.length ? STEPS[i + 1][0] : DUR);
+  const cap = $('caption');
+  mk('rect', { x: 20, y: 790, width: 1400, height: 84, rx: 42, fill: '#f1eee9' }, cap);
+  const capT = mk('text', { x: 720, y: 844, 'text-anchor': 'middle', 'font-size': 34, 'font-weight': 700, fill: DARK }, cap, '');
+  const hint = $('hint');
+  const rb = mk('g', { id: 'restart', style: 'cursor:pointer', visibility: 'hidden' }, $('stage'));
+  mk('rect', { x: 1130, y: 712, width: 290, height: 64, rx: 32, fill: RED }, rb);
+  mk('text', { x: 1275, y: 755, 'text-anchor': 'middle', 'font-size': 30, 'font-weight': 700, fill: '#fff' }, rb, '↺ 最初に戻る');
+  const stepOf = t => { let s = 0; STEPS.forEach((x, i) => { if (t >= x[0]) s = i; }); return s; };
+  function draw(t, i, paused) {
+    render(t);
+    const c = STEPS[i][1];
+    capT.textContent = c; capT.setAttribute('font-size', 34);
+    const w = capT.getComputedTextLength();
+    if (w > 1340) capT.setAttribute('font-size', Math.floor(34 * 1340 / w));
+    capT.setAttribute('fill', STEPS[i][2] ? RED : DARK);
+    capT.setAttribute('opacity', clamp01((t - STEPS[i][0]) / 0.3) + (paused ? 1 : 0));
+    clear(hint);
+    const last = i === STEPS.length - 1;
+    rb.setAttribute('visibility', paused && last ? 'visible' : 'hidden');
+    if (paused && !last) {
+      const op = 0.55 + 0.45 * Math.sin(performance.now() / 300);
+      mk('text', { x: 1420, y: 772, 'text-anchor': 'end', 'font-size': 22, fill: GRAY, opacity: op }, hint, '▶ スペース / クリックで次へ');
+    }
+  }
+  if (params.has('static')) {
+    $('ctrl').classList.add('hide');
+    const t = parseFloat(params.get('t') || '0');
+    draw(t, stepOf(t), false);
+    return;
+  }
+  if (params.has('clean')) $('ctrl').classList.add('hide');
+  let cur = 0, tNow = 0, playing = true, last = performance.now();
+  if (params.has('step')) { cur = Math.min(STEPS.length - 1, +params.get('step')); tNow = STEPS[cur][0]; }
+  function next() {
+    if (playing) { tNow = ends[cur]; playing = false; }
+    else if (cur < STEPS.length - 1) { cur++; tNow = STEPS[cur][0]; playing = true; }
+  }
+  function prev() { cur = Math.max(0, cur - 1); tNow = STEPS[cur][0]; playing = true; }
+  function home() { cur = 0; tNow = 0; playing = true; }
+  $('b-next').onclick = e => { e.stopPropagation(); next(); };
+  $('b-prev').onclick = e => { e.stopPropagation(); prev(); };
+  $('b-home').onclick = e => { e.stopPropagation(); home(); };
+  $('ctrl').addEventListener('click', e => e.stopPropagation());
+  rb.addEventListener('click', e => { e.stopPropagation(); home(); });
+  document.addEventListener('click', next);
+  document.addEventListener('keydown', e => {
+    if ([' ', 'Enter', 'ArrowRight', 'PageDown', 'ArrowDown'].includes(e.key)) { next(); e.preventDefault(); }
+    else if (['ArrowLeft', 'PageUp', 'ArrowUp', 'Backspace'].includes(e.key)) { prev(); e.preventDefault(); }
+    else if (e.key === 'Home') { home(); e.preventDefault(); }
+  });
+  (function loop(now) {
+    if (playing) { tNow += (now - last) / 1000; if (tNow >= ends[cur]) { tNow = ends[cur]; playing = false; } }
+    last = now;
+    draw(tNow, cur, !playing);
+    $('b-info').textContent = `ステップ ${cur + 1} / ${STEPS.length}　（スペース・クリック・→：次へ　←：戻る　Home：最初から）`;
+    requestAnimationFrame(loop);
+  })(last);
+}
+</script>
+<script>
+
+const PRIV = '#2e9d4a', GLOB = '#b0301c', PORTC = '#d97a00';
+const dyn = $('dyn'), bg = $('bg');
+function node(x, y, w, h, title, sub, fill, op = 1, subColor) {
+  const g = mk('g', { opacity: op }, dyn);
+  mk('rect', { x: x - w / 2, y: y - h / 2, width: w, height: h, rx: 14, fill }, g);
+  mk('text', { x, y: y - 6, 'text-anchor': 'middle', 'font-size': 28, 'font-weight': 700, fill: '#fff' }, g, title);
+  if (sub) mk('text', { x, y: y + 32, 'text-anchor': 'middle', 'font-size': 24, 'font-family': MONO, 'font-weight': 700, fill: subColor || '#fff' }, g, sub);
+  return g;
+}
+function ipColor(s) { return s.startsWith('192.168') ? PRIV : GLOB; }
+// value like "192.168.0.11" or "192.168.0.11:1234"
+function ipText(g, x, y, val, size, op) {
+  const [ip, port] = val.split(':');
+  const t = mk('text', { x, y, 'font-size': size, 'font-family': MONO, 'font-weight': 700, opacity: op }, g);
+  const a = mk('tspan', { fill: ipColor(ip) }, t, ip);
+  if (port) mk('tspan', { fill: PORTC }, t, ':' + port);
+  return t;
+}
+// packet card. rows: [[label, value, hl]], hl true => highlighted (rewritten)
+function card(x, y, head, color, rows, op = 1, w = 380) {
+  const h = 46 + rows.length * 40;
+  x = Math.max(w / 2 + 12, Math.min(1428 - w / 2, x));
+  const g = mk('g', { opacity: op }, dyn);
+  mk('rect', { x: x - w / 2, y: y - h / 2, width: w, height: h, rx: 10, fill: '#fff', stroke: color, 'stroke-width': 4 }, g);
+  mk('rect', { x: x - w / 2, y: y - h / 2, width: w, height: 38, rx: 10, fill: color }, g);
+  mk('text', { x, y: y - h / 2 + 28, 'text-anchor': 'middle', 'font-size': 22, 'font-weight': 700, fill: '#fff' }, g, head);
+  rows.forEach(([lab, val, hl], i) => {
+    const ry = y - h / 2 + 72 + i * 40;
+    if (hl) mk('rect', { x: x - w / 2 + 8, y: ry - 29, width: w - 16, height: 38, rx: 8, fill: '#ffe2b8' }, g);
+    mk('text', { x: x - w / 2 + 18, y: ry, 'font-size': 22, fill: GRAY }, g, lab);
+    ipText(g, x - w / 2 + 112, ry, val, 24, 1);
+  });
+  return g;
+}
+function along(t, a, b, p0, p1) { const r = ease(lin(t, a, b)); return [lerp(p0[0], p1[0], r), lerp(p0[1], p1[1], r)]; }
+function zones(divX) {
+  mk('rect', { x: 20, y: 140, width: divX - 30, height: 640, rx: 20, fill: '#eef7f0' }, bg);
+  mk('rect', { x: divX + 10, y: 140, width: 1410 - divX, height: 640, rx: 20, fill: '#fbf0ec' }, bg);
+  mk('line', { x1: divX, y1: 140, x2: divX, y2: 780, stroke: '#9a938b', 'stroke-width': 4, 'stroke-dasharray': '14 10' }, bg);
+  mk('text', { x: 44, y: 770, 'font-size': 26, 'font-weight': 700, fill: PRIV }, bg, 'プライベートIP側（家・会社の中）');
+  mk('text', { x: 1396, y: 770, 'text-anchor': 'end', 'font-size': 26, 'font-weight': 700, fill: GLOB }, bg, 'グローバルIP側（インターネット）');
+}
+function link(p0, p1) { mk('line', { x1: p0[0], y1: p0[1], x2: p1[0], y2: p1[1], stroke: '#c9c2b8', 'stroke-width': 8, 'stroke-linecap': 'round' }, bg); }
+function flashTag(x, y, t, a, text) {
+  if (t < a) return;
+  const op = 0.6 + 0.4 * Math.sin((t - a) * 9);
+  pill(dyn, x, y, text, ORANGE, 24, '#fff', op);
+}
+
+(function () {
+  const STEPS = [
+    [0.0, 'PC-A（192.168.0.11 : 1234）が、Webサーバ（203.0.113.2 : 80）へ送る'],
+    [2.0, 'ルータは送信元を「自分のグローバルIP＋空いているポート番号（9111）」に書き換え、変換表に記録', 1],
+    [3.8, 'サーバへ送り出す'],
+    [5.4, 'PC-Bも、たまたま同じポート番号 1234 から送ってきた'],
+    [7.4, '別のポート番号（9121）を割り当てれば区別できる → グローバルIPは1つのまま', 1],
+    [9.2, 'サーバへ送り出す'],
+    [10.8, 'サーバからの返事は、どちらも宛先 203.0.113.1（違うのはポート番号だけ）'],
+    [12.6, '宛先ポート 9121 を変換表で調べる → PC-B（192.168.0.12 : 1234）に書き戻す', 1],
+    [14.4, 'PC-Bに届く！'],
+    [16.0, 'では、外の見知らぬホストから、いきなり 203.0.113.1 : 5000 宛てに来たら？'],
+    [17.8, '変換表に無い → 誰宛てか分からないので捨てる（だから外からは接続しにくい）', 1],
+    [19.6, 'ポート番号まで書き換えるNAPTなら、グローバルIP 1つで大勢が同時に通信できる', 1],
+  ];
+  const DUR = 21.0;
+  const A = [180, 330], B = [180, 600], R = [720, 450], S = [1260, 330], X = [1260, 640];
+  zones(720);
+  link(A, R); link(B, R); link(R, S);
+  function render(t) {
+    clear(dyn);
+    chip('NAPT', RED);
+    node(A[0], A[1], 260, 110, 'PC-A', '192.168.0.11', PRIV);
+    node(B[0], B[1], 260, 110, 'PC-B', '192.168.0.12', PRIV);
+    node(R[0], R[1], 220, 110, '境界ルータ', '203.0.113.1', '#5a5550', 1, '#ffd2c4');
+    node(S[0], S[1], 260, 110, 'Webサーバ', '203.0.113.2', GLOB);
+    if (t >= 16.0) { mk('line', { x1: X[0], y1: X[1], x2: R[0], y2: R[1], stroke: '#c9c2b8', 'stroke-width': 8, opacity: fade(t, 16.0) }, dyn); node(R[0], R[1], 220, 110, '境界ルータ', '203.0.113.1', '#5a5550', 1, '#ffd2c4'); node(X[0], X[1], 300, 110, '見知らぬホスト', '198.51.100.9', '#7a6f66', fade(t, 16.0)); }
+    // table
+    const TX = 330, TY = 605, TW = 560;
+    mk('rect', { x: TX, y: TY - 20, width: TW, height: 150, rx: 12, fill: '#fff', stroke: '#5a5550', 'stroke-width': 3 }, dyn);
+    mk('text', { x: TX + TW / 2, y: TY + 12, 'text-anchor': 'middle', 'font-size': 24, 'font-weight': 700, fill: DARK }, dyn, 'NAPT変換表（ルータの中）');
+    const row = (i, a, b, op, hl) => {
+      const y = TY + 56 + i * 44;
+      if (hl) mk('rect', { x: TX + 10, y: y - 30, width: TW - 20, height: 40, rx: 8, fill: '#ffe2b8', opacity: op }, dyn);
+      ipText(dyn, TX + 24, y, a, 23, op);
+      mk('text', { x: TX + TW / 2 + 6, y, 'text-anchor': 'middle', 'font-size': 24, fill: DARK, opacity: op }, dyn, '⇔');
+      ipText(dyn, TX + TW / 2 + 36, y, b, 23, op);
+    };
+    if (t >= 2.0) row(0, '192.168.0.11:1234', '203.0.113.1:9111', fade(t, 2.0), t < 3.8);
+    if (t >= 7.4) row(1, '192.168.0.12:1234', '203.0.113.1:9121', fade(t, 7.4), (t < 9.2) || (t >= 12.6 && t < 14.4));
+    const off = p => [p[0], p[1] - 150];
+    const offB = p => [p[0], p[1] - 150];
+    const H = 'IP＋TCPヘッダ';
+    if (t < 3.8) {
+      const [x, y] = along(t, 0.3, 1.8, off(A), off(R));
+      card(x, y, H + '（行き）', BLUE, [['送信元', '192.168.0.11:1234'], ['宛先', '203.0.113.2:80']]);
+    } else if (t <= 5.4) {
+      const [x, y] = along(t, 3.9, 5.2, off(R), off(S));
+      card(x, y, H + '（行き）', BLUE, [['送信元', '203.0.113.1:9111', true], ['宛先', '203.0.113.2:80']]);
+    }
+    if (t >= 2.0 && t < 3.8) flashTag(off(R)[0], off(R)[1] - 100, t, 2.0, '書き換え！');
+    if (t >= 2.0 && t < 3.8) card(off(R)[0], off(R)[1], H + '（行き）', BLUE, [['送信元', '203.0.113.1:9111', true], ['宛先', '203.0.113.2:80']], 1);
+    if (t > 5.4 && t < 9.2) {
+      const [x, y] = t < 7.4 ? along(t, 5.6, 7.1, offB(B), off(R)) : off(R);
+      const rew = t >= 7.4;
+      card(x, y, H + '（行き）', BLUE, [['送信元', rew ? '203.0.113.1:9121' : '192.168.0.12:1234', rew], ['宛先', '203.0.113.2:80']]);
+      if (rew) flashTag(x, y - 100, t, 7.4, '別のポート番号に！');
+    } else if (t >= 9.2 && t <= 10.8) {
+      const [x, y] = along(t, 9.3, 10.6, off(R), off(S));
+      card(x, y, H + '（行き）', BLUE, [['送信元', '203.0.113.1:9121', true], ['宛先', '203.0.113.2:80']]);
+    } else if (t > 10.8 && t <= 16.0) {
+      let x, y, rew = t >= 12.6;
+      if (t < 12.6) [x, y] = along(t, 11.0, 12.4, off(S), off(R));
+      else if (t < 14.4) [x, y] = off(R);
+      else [x, y] = along(t, 14.5, 15.8, off(R), offB(B));
+      card(x, y, H + '（返事）', GREEN, [['送信元', '203.0.113.2:80'], ['宛先', rew ? '192.168.0.12:1234' : '203.0.113.1:9121', rew]]);
+      if (rew && t < 14.4) flashTag(x, y - 100, t, 12.6, '書き戻し！');
+    } else if (t > 16.0 && t < 19.6) {
+      const p0 = [X[0], X[1] - 150], p1 = [R[0] + 300, R[1] - 40];
+      const [x, y] = along(t, 16.2, 17.6, p0, p1);
+      const op = t < 17.8 ? 1 : 1 - 0.5 * fade(t, 17.8, 0.4);
+      card(x, y, H + '（いきなり）', '#7a6f66', [['送信元', '198.51.100.9:40000'], ['宛先', '203.0.113.1:5000']], op);
+      if (t >= 17.8) {
+        cross(dyn, x, y, 1, 50);
+        mk('text', { x, y: y + 110, 'text-anchor': 'middle', 'font-size': 28, 'font-weight': 700, fill: RED, stroke: '#fff', 'stroke-width': 8, 'paint-order': 'stroke' }, dyn, '破棄');
+        mk('text', { x, y: y + 150, 'text-anchor': 'middle', 'font-size': 24, 'font-weight': 700, fill: RED, stroke: '#fff', 'stroke-width': 8, 'paint-order': 'stroke' }, dyn, '（変換表に「:5000」が無い）');
+      }
+    }
+  }
+  startEngine(STEPS, DUR, render);
+})();
+
+</script>
+</body>
+</html>
